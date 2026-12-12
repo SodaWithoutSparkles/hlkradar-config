@@ -70,7 +70,7 @@ async function load(e: Event) {
 <template>
   <header class="top">
     <div>
-      <img src="/radar.svg" alt="" width="34" /><strong>HLK Radar</strong><span>Configurator</span>
+      <img :src="'./radar.svg'" alt="" width="34" /><strong>HLK Radar</strong><span>Configurator</span>
       <button class="theme ml-auto" aria-label="Toggle theme" @click="dark = !dark">
         <Sun v-if="dark" :size="18" /><Moon v-else :size="18" />
       </button>

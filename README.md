@@ -1,5 +1,7 @@
 # HLK Radar Configurator
 
+[Open HLK Radar Configurator on GitHub Pages](https://sodawithoutsparkles.github.io/hlkradar-config/)
+
 Configure a Hi-Link presence or tracking radar directly from a browser using a USB serial adapter or a transparent BLE-to-UART bridge. The application runs locally and includes a simulator for each model.
 
 ## Run locally
@@ -29,6 +31,10 @@ Open the localhost address printed by Vite in Chrome or Edge. Select a radar, ch
 4. Edit **Configuration** and select **Apply**. The app reads the settings back. If interrupted, reconnect and inspect the actual values before trying again. Revert only affects the local draft. Engineering mode is a separate immediate command.
 
 The simulator uses synthetic reports. Physical UART and BLE bridge operation still need bench validation. LD2410S threshold writes, LD2410C stationary gates 0 and 1, native Bluetooth, calibration commands, changing device baud rate and factory reset are unavailable. See [protocol uncertainties](manuals/inconsistancies.md).
+
+## Deploy to GitHub Pages
+
+In **Settings → Pages → Build and deployment**, select **GitHub Actions** as the source. Each push to `main` builds and publishes `dist/`. To deploy manually, choose **Actions → Deploy to GitHub Pages → Run workflow**.
 
 ## Build and test
 
