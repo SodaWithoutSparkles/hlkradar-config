@@ -50,6 +50,7 @@
     - [2.3.2. Target data composition](#232-target-data-composition)
   - [2.4. Radar command configuration method](#24-radar-command-configuration-method)
     - [2.4.1. Radar command configuration steps](#241-radar-command-configuration-steps)
+  - [Implementation Cross-Check (ESPHome & ld2410-configurator)](#implementation-cross-check-esphome--ld2410-configurator)
 - [3. Revision records](#3-revision-records)
 - [4. Technical support and contact information](#4-technical-support-and-contact-information)
 
@@ -97,7 +98,7 @@ Users can modify the configuration parameters of the LD2410C through the serial 
 - **The farthest detection distance:**
   - Sets the farthest detectable distance; only human targets appearing within this farthest distance are detected and output in results.
   - Set in units of distance gates, with a maximum of `8` distance gates and configurable distance resolution (`0.2m` or `0.75m` per distance gate).
-  - Includes both the farthest distance gate ("door") for motion detection and the farthest distance gate for stationary detection, configurable in the range `1` to `8`. *(Note: [Section 2.2.3](#223-maximum-distance-gate-and-unoccupied-duration-parameters-configuration-command-0x0060) states `2~8`, while energy/sensitivity arrays span gates `0`–`8`.)*
+  - Includes both the farthest distance gate ("door") for motion detection and the farthest distance gate for stationary detection, configurable in the range `2` to `8` *(Section 1.2.2 of the PDF prints `1` to `8`, whereas [Section 2.2.3](#223-maximum-distance-gate-and-unoccupied-duration-parameters-configuration-command-0x0060), ESPHome's `number.py`, and `ld2410-configurator` all enforce `2` to `8`; energy/sensitivity arrays still span all `9` gates `0`–`8`)*.
   - *Example:* If the farthest distance gate is set to `2` and the distance resolution is `0.75m`, only human presence within `1.5m` will be effectively detected and output.
 - **Sensitivity:**
   - Target presence is determined when the detected target energy value (range `0` to `100`) is greater than the sensitivity value; otherwise it is ignored.
@@ -145,14 +146,18 @@ The LD2410C communicates with the outside world through a serial port (**TTL lev
 
 #### Serial & Built-In BLE Interface Overview
 
-- **UART interface:** TTL 3.3V (`UART_Tx`, `UART_Rx`), default `256000` baud (selectable: `9600`, `19200`, `38400`, `57600`, `115200`, `230400`, `256000`, `460800`), `1` stop bit, no parity bit. Baud rate changes persist across power loss and take effect after reboot.
-- **Built-in BLE capabilities (documented in Sections 2.2.12–2.2.15):**
+- **UART interface:** TTL 3.3V (`UART_Tx`, `UART_Rx`), default `256000` baud (selectable: `9600`, `19200`, `38400`, `57600`, `115200`, `230400`, `256000`, `460800`), `8N1` (`1` stop bit, no parity bit — verified in ESPHome `__init__.py` and `ld2410-configurator` `serial.ts`). Baud rate changes persist across power loss and take effect after reboot.
+- **Built-in BLE capabilities (Sections 2.2.12–2.2.15 + `ld2410-configurator` / ESPHome):**
   - **Default state:** Bluetooth is **on by default**.
-  - **Enable/disable (`0x00A4`):** Can be turned on or off; requires a module reboot to take effect.
-  - **MAC query (`0x00A5`):** Returns the 6-byte MAC address in big-endian order.
-  - **Authentication (`0x00A8`) & password (`0x00A9`):** Default 6-byte Bluetooth control password is `"HiLink"` (`48 69 4C 69 6E 6B`). Authentication via `0x00A8` is required before reading device info or debugging parameters over the app.
-  - **Channel difference (`0x00A8`):** The manual explicitly notes for [`0x00A8`](#2214-obtaining-bluetooth-permissions-0x00a8) that *"This response only answers to Bluetooth, not to the serial port."*
-  - **Omission in source PDF:** BLE GATT service UUIDs, characteristic UUIDs, and BLE advertising payload formats are **not** specified in this protocol document.
+  - **Enable/disable (`0x00A4`):** `0x0001` (`01 00` LE) = on, `0x0000` (`00 00` LE) = off; requires a module reboot to take effect.
+  - **MAC query (`0x00A5`):** Returns the 6-byte MAC address in big-endian order, or sentinel `08 05 04 03 02 01` when Bluetooth is disabled (per ESPHome `ld24xx::NO_MAC`).
+  - **Authentication (`0x00A8`) & password (`0x00A9`):** Default 6-byte Bluetooth control password is `"HiLink"` (`48 69 4C 69 6E 6B` in standard ASCII order). Authentication via `0x00A8` is required before reading device info or debugging parameters over the app.
+  - **Channel difference (`0x00A8`):** The manual explicitly notes for [`0x00A8`](#2214-obtaining-bluetooth-permissions-0x00a8) that *"This response only answers to Bluetooth, not to the serial port."* In `ld2410-configurator` (`client.ts`), `0x00A8` is sent over BLE immediately on connect **before** `0x00FF` (Enable configuration).
+  - **BLE GATT profile *(omitted in source PDF; documented from `ld2410-configurator` [`bluetooth.ts`](../../references/ld2410-configurator/src/communication/bluetooth.ts))*:**
+    - **Advertised device name prefix:** `HLK-LD2410`
+    - **Primary GATT service UUID:** `0xFFF0` *(Web Bluetooth discovery also lists `0xAE00` in `optionalServices`)*
+    - **Notify / RX characteristic (radar -> host):** `0xFFF1` (`startNotifications()`)
+    - **Write / TX characteristic (host -> radar):** `0xFFF2` (`writeValue()`, rate-limited at `200 ms` in `ld2410-configurator`)
 
 #### Frame Delimiters
 
@@ -305,7 +310,7 @@ This command sets the radar maximum detection distance gate (motion & stationary
 | Maximum resting distance door | `0x0001` |
 | No one duration | `0x0002` |
 
-> **Note (source PDF discrepancy):** [Section 1.2.2](#122-the-role-of-configuration-parameters) describes the farthest distance gate range as `1` to `8`, whereas Section 2.2.3 states `2~8`.
+> **Note (source PDF discrepancy & implementation cross-check):** [Section 1.2.2](#122-the-role-of-configuration-parameters) prints the farthest distance gate range as `1` to `8`, whereas Section 2.2.3 states `2~8`. Both ESPHome (`number.py`: `min_value=2, max_value=8` for `max_move_distance_gate` and `max_still_distance_gate`; `0..65535` for `timeout`) and `ld2410-configurator` (`index.html`: `min="2" max="8"`, `0–65535`) enforce `2~8`. Differing post-command behavior: ESPHome (`set_max_distances_timeout`) queries `0x0061` and schedules a module restart (`0x00A3`) after `0x0060`, whereas the source PDF does not require a reboot and `ld2410-configurator` (`numbers.ts`) only wraps `0x0060` in `0x00FF`/`0x00FE` without restarting (and `decode.ts` does not decode `0x0160` ACKs).
 
 **Send data (example: maximum distance door `8` for motion & stationary, no-one duration `5` seconds):**
 
@@ -368,6 +373,10 @@ Full frame:
 FD FC FB FA 1C 00 61 01 00 00 AA 08 08 08 14 14 14 14 14 14 14 14 14 19 19 19 19 19 19 19 19 19 05 00 04 03 02 01
 ```
 
+> **Note (implementation cross-check):** ESPHome (`ld2410.cpp`) and `ld2410-configurator` (`decode.ts`) match this exact `38`-byte ACK layout and byte offsets (`11`–`33` zero-based). They differ on two details:
+> 1. **Header validation:** ESPHome checks `frame[10] == 0xAA`, whereas `ld2410-configurator` skips checking `vals[10]`.
+> 2. **Gate `0`–`1` stationary sensitivity:** Matching [Table 7](#table-7-factory-default-configuration-values) (`-(not settable)`), `ld2410-configurator` (`sensitivities.ts`) keeps stationary sensitivity inputs disabled for gates `0` and `1`, whereas ESPHome (`number.py`) exposes configurable `still_threshold` numbers (`0..100`) for all `9` gates `g0`–`g8`.
+
 ---
 
 #### 2.2.5. Enabling engineering mode command (`0x0062`)
@@ -394,6 +403,8 @@ Full frame: `FD FC FB FA 02 00 62 00 04 03 02 01`
 
 Full frame: `FD FC FB FA 04 00 62 01 00 00 04 03 02 01`
 
+> **Note (implementation cross-check):** ESPHome (`ld2410.cpp`) and `ld2410-configurator` (`encode.ts`) send identical `0x0062` frames. `ld2410-configurator` (`decode.ts`) does not decode the `0x0162` ACK (`UNKNOWN`).
+
 ---
 
 #### 2.2.6. Close project mode command (`0x0063`)
@@ -419,6 +430,8 @@ Full frame: `FD FC FB FA 02 00 63 00 04 03 02 01`
 | `FD FC FB FA` | `04 00` | `63 01` | `00 00` | `04 03 02 01` |
 
 Full frame: `FD FC FB FA 04 00 63 01 00 00 04 03 02 01`
+
+> **Note (implementation cross-check):** ESPHome (`ld2410.cpp`) and `ld2410-configurator` (`encode.ts`) send identical `0x0063` frames. `ld2410-configurator` (`decode.ts`) does not decode the `0x0163` ACK (`UNKNOWN`).
 
 ---
 
@@ -478,6 +491,8 @@ FD FC FB FA 14 00 64 00 00 00 FF FF 00 00 01 00 28 00 00 00 02 00 28 00 00 00 04
 
 Full frame: `FD FC FB FA 04 00 64 01 00 00 04 03 02 01`
 
+> **Note (implementation cross-check & `ld2410-configurator` ACK bug):** Both ESPHome (`ld2410.cpp` + `number.py`, `0..100` per gate) and `ld2410-configurator` (`encode.ts`, also supporting `FF FF 00 00` for `ALL_GATES`) send this exact 18-byte payload. However, `ld2410-configurator` (`decode.ts`) checks `vals[7] === 0x0` instead of `vals[8] + vals[9] === 0` for the `0x0164` ACK; because `vals[7]` is `0x01` (the ACK word high byte), valid `0x0064` ACKs are misdecoded as `"FAILURE"`.
+
 ---
 
 #### 2.2.8. Read firmware version command (`0x00A0`)
@@ -496,20 +511,22 @@ Reads the radar firmware version information.
 
 Full frame: `FD FC FB FA 02 00 A0 00 04 03 02 01`
 
-**Radar ACK (success — verbatim from PDF table):**
+**Radar ACK (success — verified wire format):**
 
-| Frame header | Intra-frame data length | *(ACK word omitted in PDF)* / ACK status | Firmware type | Major version | Minor version | End of frame |
-|---|---|---|---|---|---|---|
-| `FD FC FB FA` | `0C 00` | `00 00` | `00 01` | `07 01` | `16 15 09 22` | `04 03 02 01` |
+| Frame header | Intra-frame data length | Command word | ACK status | Firmware type | Major version | Minor version | End of frame |
+|---|---|---|---|---|---|---|---|
+| `FD FC FB FA` | `0C 00` | `A0 01` | `00 00` | `01 00` | `07 01` | `16 15 09 22` | `04 03 02 01` |
 
-Caption in PDF: *"The corresponding version number is V1.02.22062416"*
+Decoded firmware version: **`V1.07.22091516`**
 
-Full frame (verbatim bytes from PDF table): `FD FC FB FA 0C 00 00 00 00 01 07 01 16 15 09 22 04 03 02 01`
+Full frame: `FD FC FB FA 0C 00 A0 01 00 00 01 00 07 01 16 15 09 22 04 03 02 01`
 
-> **Note (source PDF discrepancy):**
-> 1. The `Intra-frame data length` is `0C 00` (12 bytes), which expects a 2-byte ACK command word (`A0 01`) before the 2-byte ACK status (`00 00`), but the `A0 01` cell is omitted in the PDF table, leaving only 10 intra-frame bytes (`00 00 00 01 07 01 16 15 09 22`).
-> 2. Firmware type is printed as `00 01` (big-endian) rather than `01 00` (little-endian `0x0001`).
-> 3. The printed version bytes (`07 01` = `V1.07` LE, `16 15 09 22` = `22091516` LE) do not match the caption below the table (`V1.02.22062416`).
+> **Note (source PDF discrepancy & implementation cross-check):**
+> 1. **Omitted ACK word & endianness typo in PDF:** The PDF ACK table omits the `A0 01` command-word cell (printing `FD FC FB FA 0C 00 00 00 00 01 07 01 16 15 09 22 04 03 02 01`, only 10 intra-frame bytes despite `0C 00` = 12), prints firmware type big-endian as `00 01` instead of `01 00` (`0x0001` LE), and captions the bytes as *"V1.02.22062416"*.
+> 2. **Wire layout confirmed:** Both ESPHome (`ld2410.cpp`: validates `frame[6] == 0xA0`, `frame[7] == 0x01`, `frame[8..9] == 0x00 0x00`, requires `len >= 22`, copies `version_` from `&frame[12]`) and `ld2410-configurator` (`decode.ts`: reads version bytes from `vals[12..17]`) confirm that `A0 01` (`6..7`), status (`8..9`), and the 2-byte firmware type (`10..11`) are present on the wire (`0C 00` = 12 intra-frame bytes, `22` bytes total).
+> 3. **BCD/Hex vs. decimal decoding (differing interpretations):**
+>    - **ESPHome (`ld24xx.h` `format_version_str`):** Formats `version[0..5]` (`frame[12..17]`) as BCD/hex via `"%u.%02X.%02X%02X%02X%02X"` (`version[1], version[0], version[5], version[4], version[3], version[2]`), yielding `1.07.22091516` above and `2.44.24073110` for `44 02 10 31 07 24` (`ld2410.cpp` confirms `version_[0]` holds the minor byte in hex, e.g., `0x44` for V2.44).
+>    - **`ld2410-configurator` (`decode.ts`):** Uses base-10 decimal math (`(vals[13] + vals[12] * 1e-2).toFixed(2)` and `(vals[17]*1e6 + vals[16]*1e4 + vals[15]*1e2 + vals[14]).toString()`) and hardcodes `status: "SUCCESS"` without checking `vals[8..9]`. That matches `1.07` only when bytes are `<= 0x09`, but diverges for BCD bytes `>= 0x0A` (e.g., `16 15 09 22` becomes `34092122` instead of `22091516`, and `V2.44` [`44 02`] becomes `2.68`).
 
 ---
 
@@ -556,7 +573,7 @@ Full frame: `FD FC FB FA 04 00 A1 01 00 00 04 03 02 01`
 
 #### 2.2.10. Restore factory settings (`0x00A2`)
 
-Restores all configuration values to their factory default values *(the PDF text reads "to their non-factory values", an apparent translation error)*, taking effect after rebooting the module.
+Restores all configuration values to their factory default values *(confirmed by ESPHome's `factory_reset` mapping to `0x00A2`; the PDF prose reads "to their non-factory values", an apparent translation error)*, taking effect after rebooting the module *(ESPHome sends `0x00A3` 200 ms later)*.
 
 - **Command word:** `0x00A2`
 - **Command value:** None
@@ -626,6 +643,8 @@ Full frame: `FD FC FB FA 02 00 A3 00 04 03 02 01`
 
 Full frame: `FD FC FB FA 04 00 A3 01 00 00 04 03 02 01`
 
+> **Note (implementation cross-check & `ld2410-configurator` ACK bug):** Both ESPHome (which waits `1000 ms` before re-querying in `restart_and_read_all_info()`) and `ld2410-configurator` (`encode.ts`) send `FD FC FB FA 02 00 A3 00 04 03 02 01`. In `ld2410-configurator` (`decode.ts`), however, `RESTART_ACK` checks `vals[7] === 0x0` instead of `vals[8] + vals[9] === 0`; because `vals[7]` is `0x01`, valid `0x01A3` ACKs are misdecoded as `"FAILURE"`.
+
 ---
 
 #### 2.2.12. Bluetooth settings (`0x00A4`)
@@ -633,7 +652,7 @@ Full frame: `FD FC FB FA 04 00 A3 01 00 00 04 03 02 01`
 Controls whether Bluetooth is on or off. The Bluetooth function of the module is **on by default**. After receiving this command, a **reboot is required** for the setting to take effect.
 
 - **Command word:** `0x00A4`
-- **Command value:** `0x0100` Turn on bluetooth, `0x0000` Turn off bluetooth *(see byte-order note below)*
+- **Command value:** `0x0001` (`01 00` on wire, little-endian) Turn on Bluetooth; `0x0000` (`00 00` on wire) Turn off Bluetooth *(cleared up from PDF's `0x0100`; see note below)*
 - **Return value:** `2-byte` ACK status (`0` success, `1` failure)
 
 **Send data (Turn on bluetooth):**
@@ -652,7 +671,7 @@ Full frame: `FD FC FB FA 04 00 A4 00 01 00 04 03 02 01`
 
 Full frame: `FD FC FB FA 04 00 A4 01 00 00 04 03 02 01`
 
-> **Note (source PDF discrepancy):** The prose states `0x0100 Turn on bluetooth`, while the Send data example puts `01 00` on the wire (which represents `0x0001` as a 16-bit little-endian integer, not `0x0100`). That is, the manual wrote the literal wire byte sequence `01 00` in `0x0100` notation.
+> **Note (source PDF discrepancy & implementation cross-check):** The PDF prose states `0x0100 Turn on bluetooth`, while the Send data table puts `01 00` on the wire (16-bit little-endian `0x0001`, not `0x0100`). Both ESPHome (`ld2410.cpp`: `{enable ? 0x01 : 0x00, 0x00}`, followed by a restart after `200 ms`) and `ld2410-configurator` (`encode.ts`: `[0x01, 0x00]` / `[0x00, 0x00]`) confirm `01 00` (`0x0001` LE) enables Bluetooth. `ld2410-configurator` (`decode.ts`) does not decode `0x01A4` ACKs (`UNKNOWN`).
 
 ---
 
@@ -661,8 +680,8 @@ Full frame: `FD FC FB FA 04 00 A4 01 00 00 04 03 02 01`
 Queries the module's MAC address.
 
 - **Command word:** `0x00A5`
-- **Command value:** `0x0001`
-- **Return value:** `2-byte` ACK status (`0` success, `1` failure) + `1 byte` fixed type (`0x00`) + `3 bytes` MAC address (`address is in big terminal order`, i.e., big-endian) *(see discrepancy note below)*
+- **Command value:** `0x0001` (`01 00` LE)
+- **Return value:** `2-byte` ACK status (`0` success, `1` failure) + `6-byte` MAC address (big-endian; `08 05 04 03 02 01` when Bluetooth is disabled) *(cleared up from PDF prose; see discrepancy note below)*
 
 **Send data:**
 
@@ -682,7 +701,10 @@ Caption in PDF: *"The mac address queried is: `8F 27 2E B8 0F 65`"*
 
 Full frame: `FD FC FB FA 0A 00 A5 01 00 00 8F 27 2E B8 0F 65 04 03 02 01`
 
-> **Note (source PDF discrepancy):** The return-value description states `1 byte fixed type (0x00) + 3 bytes MAC address`, which would total 4 bytes after ACK status (8 intra-frame bytes), whereas the ACK table has `0A 00` (10 intra-frame bytes) containing a full **6-byte** MAC address (`8F 27 2E B8 0F 65`) in big-endian ("big terminal") order and no `0x00` fixed type byte.
+> **Note (source PDF discrepancy & implementation cross-check):**
+> 1. **Cleared-up payload format:** The PDF return-value prose states `1 byte fixed type (0x00) + 3 bytes MAC address` (which would total 8 intra-frame bytes), whereas the PDF's ACK table has `0A 00` (`10` intra-frame bytes, `20` bytes total) containing a full **6-byte** MAC address (`8F 27 2E B8 0F 65`) in big-endian ("big terminal") order and no `0x00` fixed byte. Both ESPHome (`ld2410.cpp`: requires `len >= 20`, reads 6 bytes at `&frame[10..15]`) and `ld2410-configurator` (`decode.ts`: `vals.slice(10, 16)`) confirm the 6-byte big-endian MAC at offsets `10..15`.
+> 2. **Bluetooth-disabled sentinel & multicast bit (ESPHome):** Per ESPHome `ld24xx.h` (`NO_MAC = {0x08, 0x05, 0x04, 0x03, 0x02, 0x01}`), the module reports `08 05 04 03 02 01` when Bluetooth is turned off; ESPHome treats that sentinel as `bluetooth_on_ = false` and publishes `"unknown"`. ESPHome's `format_mac_str` also notes radar BLE MACs may have the multicast bit set (so only all-`00` and all-`FF` are considered invalid).
+> 3. **`ld2410-configurator` differences:** `decode.ts` formats each byte with `.toString(16).toUpperCase()` without zero-padding (so `0x0F` formats as `F` rather than `0F`), does not recognize `08:05:04:03:02:01` as Bluetooth disabled, and hardcodes `status: "SUCCESS"` without checking `vals[8..9]`.
 
 ---
 
@@ -691,21 +713,17 @@ Full frame: `FD FC FB FA 0A 00 A5 01 00 00 8F 27 2E B8 0F 65 04 03 02 01`
 Used to obtain Bluetooth permission (authenticate a Bluetooth connection) so that an app can query device information and debug/configure parameters over Bluetooth after successful acquisition.
 
 - **Command word:** `0x00A8`
-- **Command value:** `6 bytes` of password value (`every 2 bytes in small end order` in PDF text; see note below)
+- **Command value:** `6 bytes` of ASCII password in standard forward byte order *(PDF prose says `every 2 bytes in small end order`; see note below)*
 - **Return value:** `2-byte` ACK status (`0` success, `1` failure)
-- **Default password:** `"HiLink"` — represented in the manual as `0x4869` (`Hi`), `0x4c69` (`Li`), `0x6e6b` (`nk`).
+- **Default password:** `"HiLink"` — `48 69 4C 69 6E 6B`
 
-**Send data (verbatim from PDF table):**
+**Send data (verified wire format for `"HiLink"`):**
 
-| Frame header | Intra-frame data length | Command word | Password bytes 1–2 | Password bytes 3–4 | Password bytes 5–6 | Extra bytes in PDF table | End of frame |
-|---|---|---|---|---|---|---|---|
-| `FD FC FB FA` | `08 00` | `A8 00` | `48 69` | `4c 69` | `6e 6b` | `48 69` | `04 03 02 01` |
+| Frame header | Intra-frame data length | Command word | Password bytes 1–2 | Password bytes 3–4 | Password bytes 5–6 | End of frame |
+|---|---|---|---|---|---|---|
+| `FD FC FB FA` | `08 00` | `A8 00` | `48 69` | `4C 69` | `6E 6B` | `04 03 02 01` |
 
-Full frame (verbatim bytes from PDF table):
-
-```text
-FD FC FB FA 08 00 A8 00 48 69 4c 69 6e 6b 48 69 04 03 02 01
-```
+Full frame: `FD FC FB FA 08 00 A8 00 48 69 4C 69 6E 6B 04 03 02 01`
 
 **Radar ACK (success):**
 
@@ -717,9 +735,10 @@ Full frame: `FD FC FB FA 04 00 A8 01 00 00 04 03 02 01`
 
 > **Note (channel behavior):** The PDF explicitly states: *"Note: This response only answers to Bluetooth, not to the serial port."*
 
-> **Note (source PDF discrepancy):**
-> 1. `Intra-frame data length` is `08 00` (8 bytes = 2-byte command word `A8 00` + 6-byte password), but the example table includes a fourth 2-byte cell (`48 69`, duplicating the first password pair), resulting in 8 password bytes (`10` intra-frame bytes) in the printed row. For the 6-byte `"HiLink"` password matching `08 00`, the 6 ASCII bytes are `48 69 4C 69 6E 6B` (`FD FC FB FA 08 00 A8 00 48 69 4C 69 6E 6B 04 03 02 01`).
-> 2. Although the prose says `every 2 bytes in small end order`, the example places `"HiLink"` in standard big-endian ASCII byte order (`48 69` = `"Hi"`, `4C 69` = `"Li"`, `6E 6B` = `"nk"`).
+> **Note (source PDF discrepancy & implementation cross-check):**
+> 1. **Duplicate `48 69` in PDF table:** The PDF prints `Intra-frame data length` as `08 00` (8 bytes = 2B command `A8 00` + 6B password), but accidentally appends a fourth 2-byte cell (`48 69`), yielding the malformed 10-intra-frame-byte sequence `FD FC FB FA 08 00 A8 00 48 69 4c 69 6e 6b 48 69 04 03 02 01`.
+> 2. **Byte order & `ld2410-configurator` confirmation:** Although the PDF prose says `every 2 bytes in small end order`, both the PDF's `"HiLink"` bytes and `ld2410-configurator` (`encode.ts` + `stringToCharCodes.ts`) transmit the 6 ASCII bytes in normal forward order (`48 69 4C 69 6E 6B`) with `08 00` length (`18` bytes total) and no trailing `48 69`.
+> 3. **Session ordering nuance:** `ld2410-configurator` (`client.ts`) sends `0x00A8` immediately upon BLE connection **before** `0x00FF` (Enable configuration), and `decode.ts` does not decode `0x01A8` ACKs (`UNKNOWN`). ESPHome does not implement `0x00A8` (UART only).
 
 ---
 
@@ -728,20 +747,16 @@ Full frame: `FD FC FB FA 04 00 A8 01 00 00 04 03 02 01`
 Sets the password used for Bluetooth control.
 
 - **Command word:** `0x00A9`
-- **Command value:** `6 bytes` of password value (`each byte is in small end order` in PDF text; see note below)
+- **Command value:** `6 bytes` of ASCII password in standard forward byte order *(PDF prose says `each byte is in small end order`; see note below)*
 - **Return value:** `2-byte` ACK status (`0` success, `1` failure)
 
-**Send data (verbatim from PDF table):**
+**Send data (verified wire format for `"HiLink"`):**
 
-| Frame header | Intra-frame data length | Command word | Password bytes 1–2 | Password bytes 3–4 | Password bytes 5–6 | Extra bytes in PDF table | End of frame |
-|---|---|---|---|---|---|---|---|
-| `FD FC FB FA` | `08 00` | `A9 00` | `48 69` | `4c 69` | `6e 6b` | `48 69` | `04 03 02 01` |
+| Frame header | Intra-frame data length | Command word | Password bytes 1–2 | Password bytes 3–4 | Password bytes 5–6 | End of frame |
+|---|---|---|---|---|---|---|
+| `FD FC FB FA` | `08 00` | `A9 00` | `48 69` | `4C 69` | `6E 6B` | `04 03 02 01` |
 
-Full frame (verbatim bytes from PDF table):
-
-```text
-FD FC FB FA 08 00 A9 00 48 69 4c 69 6e 6b 48 69 04 03 02 01
-```
+Full frame: `FD FC FB FA 08 00 A9 00 48 69 4C 69 6E 6B 04 03 02 01`
 
 **Radar ACK (success):**
 
@@ -751,7 +766,7 @@ FD FC FB FA 08 00 A9 00 48 69 4c 69 6e 6b 48 69 04 03 02 01
 
 Full frame: `FD FC FB FA 04 00 A9 01 00 00 04 03 02 01`
 
-> **Note (source PDF discrepancy):** Just as in [Section 2.2.14](#2214-obtaining-bluetooth-permissions-0x00a8), `Intra-frame data length` is `08 00` (2B command + 6B password), while the printed table duplicates the trailing `48 69` cell (giving 8 password bytes). The prose phrase `"each byte is in small end order"` is also a mistranslation; the example transmits the 6 ASCII bytes of `"HiLink"` (`48 69 4C 69 6E 6B`) in normal order.
+> **Note (source PDF discrepancy & implementation cross-check):** Just as in [Section 2.2.14](#2214-obtaining-bluetooth-permissions-0x00a8), the PDF prints `08 00` (2B command + 6B password) while duplicating the trailing `48 69` cell (`FD FC FB FA 08 00 A9 00 48 69 4c 69 6e 6b 48 69 04 03 02 01`), and misstates `"each byte is in small end order"`. ESPHome (`ld2410.cpp` `set_bluetooth_password`) confirms the cleared-up format: it enforces `password.length() == 6`, copies the 6 ASCII bytes in normal forward order (`48 69 4C 69 6E 6B` for `"HiLink"`) without trailing duplicate bytes or byte swapping, and wraps `0x00A9` inside `0x00FF`/`0x00FE`. `ld2410-configurator` does not implement `0x00A9`.
 
 ---
 
@@ -770,7 +785,7 @@ Sets the module's distance resolution (the physical distance represented by each
 | `0x0000` | `0.75m` |
 | `0x0001` | `0.2m` |
 
-PDF text below Table 8: *"Factory default value is `0x0001`, which is `0.75m`."* *(See discrepancy note below.)*
+Factory default value: `0x0000` (`0.75m`) *(cleared up from PDF's contradictory `0x0001` text; see note below)*.
 
 **Send data (`0.2m` resolution example):**
 
@@ -780,17 +795,17 @@ PDF text below Table 8: *"Factory default value is `0x0001`, which is `0.75m`."*
 
 Full frame: `FD FC FB FA 04 00 AA 00 01 00 04 03 02 01`
 
-**Radar ACK (success — verbatim from PDF table):**
+**Radar ACK (success — verified wire format):**
 
-| Frame header | Intra-frame data length | Command word *(typo in PDF)* | ACK status | End of frame |
+| Frame header | Intra-frame data length | Command word | ACK status | End of frame |
 |---|---|---|---|---|
-| `FD FC FB FA` | `04 00` | `A1 01` | `00 00` | `04 03 02 01` |
+| `FD FC FB FA` | `04 00` | `AA 01` | `00 00` | `04 03 02 01` |
 
-Full frame (verbatim bytes from PDF table): `FD FC FB FA 04 00 A1 01 00 00 04 03 02 01`
+Full frame: `FD FC FB FA 04 00 AA 01 00 00 04 03 02 01`
 
-> **Note (source PDF discrepancy):**
-> 1. The sentence below Table 8 states `"Factory default value is 0x0001, which is 0.75m"`, which contradicts Table 8 (`0x0000` = `0.75m`, `0x0001` = `0.2m`), [Table 7](#table-7-factory-default-configuration-values) (`0.75m` default), and [Section 2.2.17](#2217-query-distance-resolution-setting-0x00ab) (`01 00` = `0.2m`).
-> 2. The Radar ACK table prints `A1 01` (copied from [Section 2.2.9](#229-set-serial-port-baud-rate-0x00a1)) instead of `AA 01` (`0x01AA`).
+> **Note (source PDF discrepancy & implementation cross-check):**
+> 1. **Default index typo in PDF:** The sentence below Table 8 reads `"Factory default value is 0x0001, which is 0.75m"`, contradicting Table 8 (`0x0000` = `0.75m`, `0x0001` = `0.2m`), [Table 7](#table-7-factory-default-configuration-values) (`0.75m` default), and [Section 2.2.17](#2217-query-distance-resolution-setting-0x00ab) (`01 00` = `0.2m`). ESPHome (`ld2410.h`: `DISTANCE_RESOLUTION_0_75 = 0x00`, `DISTANCE_RESOLUTION_0_2 = 0x01`) confirms `0x0000` = `0.75m` and `0x0001` = `0.2m`.
+> 2. **ACK command-word typo in PDF:** The PDF ACK table prints `A1 01` (`FD FC FB FA 04 00 A1 01 00 00 04 03 02 01`, copied from [Section 2.2.9](#229-set-serial-port-baud-rate-0x00a1)) instead of `AA 01` (`0x01AA`). ESPHome (`ld2410.cpp`: `CMD_SET_DISTANCE_RESOLUTION = 0xAA`, requiring `frame[7] == 0x01`) confirms `AA 01` and schedules a restart `200 ms` after setting. `ld2410-configurator` does not implement `0x00AA` (hardcoding `MAX_SENSOR_DISTANCE_CM = 600` in `constants.ts`).
 
 ---
 
@@ -817,6 +832,8 @@ Full frame: `FD FC FB FA 02 00 AB 00 04 03 02 01`
 | `FD FC FB FA` | `06 00` | `AB 01` | `00 00` | `01 00` | `04 03 02 01` |
 
 Full frame: `FD FC FB FA 06 00 AB 01 00 00 01 00 04 03 02 01`
+
+> **Note (implementation cross-check):** ESPHome (`ld2410.cpp`) sends `AB 00` and reads the low byte `frame[10]` (`0x00` -> `"0.75m"`, `0x01` -> `"0.2m"`, checking `len >= 15`). `ld2410-configurator` does not implement `0x00AB`.
 
 ---
 
@@ -877,6 +894,8 @@ Full frame: `FD FC FB FA 06 00 AD 00 01 60 00 00 04 03 02 01`
 
 Full frame: `FD FC FB FA 04 00 AD 01 00 00 04 03 02 01`
 
+> **Note (implementation cross-check):** ESPHome (`ld2410.cpp`, `select.py`, `number.py`) confirms the exact 4-byte payload `{light_function, light_threshold, out_pin_level, 0x00}` (`LightFunction`: `0x00` = `off`, `0x01` = `below`, `0x02` = `above`; `light_threshold`: `0..255`; `OutPinLevel`: `0x00` = `low`, `0x01` = `high`). Differing behavior: ESPHome's `set_light_out_control()` also queries `0x00AE` and schedules a module restart (`0x00A3`) after `200 ms`, whereas the PDF does not state a reboot is required. `ld2410-configurator` does not implement `0x00AD`.
+
 ---
 
 #### 2.2.19. Query auxiliary control function configuration (`0x00AE`)
@@ -902,6 +921,8 @@ Full frame: `FD FC FB FA 02 00 AE 00 04 03 02 01`
 | `FD FC FB FA` | `08 00` | `AE 01` | `00 00` | `01 60 01 00` | `04 03 02 01` |
 
 Full frame: `FD FC FB FA 08 00 AE 01 00 00 01 60 01 00 04 03 02 01`
+
+> **Note (implementation cross-check):** ESPHome (`ld2410.cpp`) sends `AE 00`, requires `len >= 17`, reads `frame[10]` (`light_function`), `frame[11]` (`light_threshold`), and `frame[12]` (`out_pin_level`), and ignores reserved byte `frame[13]`. `ld2410-configurator` does not implement `0x00AE`.
 
 ---
 
@@ -931,6 +952,11 @@ Full frame: `FD FC FB FA 04 00 0B 00 0A 00 04 03 02 01`
 
 Full frame: `FD FC FB FA 04 00 0B 01 00 00 04 03 02 01`
 
+> **Note (implementation cross-check — ESPHome V2.44+ details):**
+> - **Firmware requirement (not in PDF):** ESPHome (`ld2410.cpp`) gates `0x000B`/`0x001B` on **firmware `V2.44` or newer** (`BG_CORRECTION_MIN_MAJOR = 2`, `BG_CORRECTION_MIN_MINOR = 0x44`), noting that older firmware silently ignores `0x000B`/`0x001B` without sending an ACK/NAK.
+> - **Duration & timeout:** ESPHome (`__init__.py`) constrains `background_correction_duration` to `10s..120s` (default `10s`), sends `{duration, 0x00}`, and sets a deadline of `duration * 1000 + 13000 ms` (`10 s` pre-wait + measurement duration + `3 s` margin).
+> - **Split status channels & side effects:** Pass (`0x05`) and fail (`0x06`) arrive **only** in the `target_state` byte of periodic reported frames (not in `0x001B`), while ESPHome suppresses updating target binary sensors whenever `target_state >= 0x04`. Because background correction rewrites gate sensitivity thresholds, ESPHome re-queries `0x0061` upon completion. `ld2410-configurator` does not implement `0x000B` (and leaves target states `0x04`–`0x06` unmapped).
+
 ---
 
 #### 2.2.21. Querying the execution status of bottom noise detection (`0x001B`)
@@ -959,6 +985,8 @@ Full frame: `FD FC FB FA 02 00 1B 00 04 03 02 01`
 | `FD FC FB FA` | `06 00` | `1B 01` | `00 00` | `01 00` | `04 03 02 01` |
 
 Full frame: `FD FC FB FA 06 00 1B 01 00 00 01 00 04 03 02 01`
+
+> **Note (implementation cross-check):** ESPHome (`ld2410.cpp`) polls `0x001B` every `1000 ms` (wrapped in `0x00FF`/`0x00FE`) and inspects `frame[10]`. Because the module drops back to `0x00` (not in progress) after emitting a `0x06` fail frame in periodic data—and also reports `0x00` before calibration begins—ESPHome treats `status == 0x02` OR (`status == 0x00` after a `0x06` fail frame) as finished, and treats a refused `0x001B` poll as non-fatal (waiting for the next poll or the deadline). `ld2410-configurator` does not implement `0x001B`.
 
 ---
 
@@ -1017,11 +1045,11 @@ In normal operation mode, the radar outputs basic target information (`0x02`) by
 
 ##### Table 14 (Chart Index: Table 15): Engineering model target data composition
 
-Add the following data after the target basic information data in Table 12 (Chart Index Table 13):
+Add the following data after the target basic information data in Table 12 (Chart Index Table 13). For the standard `N = 8` (`9`-gate) LD2410C frame with `M = 2` retained bytes (`0x23` = `35` intra-frame bytes, `45` bytes total), ESPHome (`ld2410.cpp`) confirms exact 0-based byte offsets as shown below:
 
-| `...` | Maximum movement distance door `N` | Maximum resting distance door `N` | Movement distance gate `0` energy value | `...` | Movement distance gate `N` energy value | Stationary distance gate `0` energy value | `...` | Stationary distance gate `N` energy value | Retain data, store additional information |
-|---|---|---|---|---|---|---|---|---|---|
-| `...` | `1 byte` | `1 byte` | `1 byte` | `...` | `1 byte` | `1 byte` | `...` | `1 byte` | `M byte` |
+| `...` | Maximum movement distance door `N` | Maximum resting distance door `N` | Movement distance gate `0` energy value | `...` | Movement distance gate `N` energy value | Stationary distance gate `0` energy value | `...` | Stationary distance gate `N` energy value | Photosensitive (light) value | `OUT` pin status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `...` | `1 byte` (`[17]`) | `1 byte` (`[18]`) | `1 byte` (`[19]`) | `...` | `1 byte` (`[27]`) | `1 byte` (`[28]`) | `...` | `1 byte` (`[36]`) | `1 byte` (`[37]`) | `1 byte` (`[38]`) |
 
 #### Example of reported data
 
@@ -1033,7 +1061,7 @@ Add the following data after the target basic information data in Table 12 (Char
 
 Full frame: `F4 F3 F2 F1 0D 00 02 AA 02 51 00 00 00 00 3B 00 00 55 00 F8 F7 F6 F5`
 
-> **Transcriber note (field breakdown):** `02` (basic data) + `AA` (head) + `02` (stationary target) + `51 00` (movement distance = `81 cm`) + `00` (movement energy = `0`) + `00 00` (stationary distance = `0 cm`) + `3B` (stationary energy = `59`) + `00 00` (detection distance = `0 cm`) + `55` (tail) + `00` (calibration). Total intra-frame length = `13` bytes (`0D 00`).
+> **Transcriber note (field breakdown):** `02` (basic data) + `AA` (head) + `02` (stationary target) + `51 00` (movement distance = `81 cm`) + `00` (movement energy = `0`) + `00 00` (stationary distance = `0 cm`) + `3B` (stationary energy = `59`) + `00 00` (detection distance = `0 cm`) + `55` (tail) + `00` (calibration). Total intra-frame length = `13` bytes (`0D 00`; `23` bytes total on wire).
 
 **2. Data reported in engineering mode:**
 
@@ -1041,33 +1069,36 @@ Full frame: `F4 F3 F2 F1 0D 00 02 AA 02 51 00 00 00 00 3B 00 00 55 00 F8 F7 F6 F
 |---|---|---|---|
 | `F4 F3 F2 F1` | `23 00` | `01 AA 03 1E 00 3C 00 00 39 00 00 08 08 3C 22 05 03 03 04 03 06 05 00 00 39 10 13 06 06 08 04 03 05 55 00` | `F8 F7 F6 F5` |
 
-Full frame:
+Full frame (`45` bytes total):
 
 ```text
 F4 F3 F2 F1 23 00 01 AA 03 1E 00 3C 00 00 39 00 00 08 08 3C 22 05 03 03 04 03 06 05 00 00 39 10 13 06 06 08 04 03 05 55 00 F8 F7 F6 F5
 ```
 
-**Example analysis (from page 24 of the PDF):**
+**Example analysis (cleared-up 9-gate byte mapping verified against ESPHome `ld2410.cpp`):**
 
-- `F4 F3 F2 F1`: Frame Head
-- `23 00`: Frame Data Length (`35` bytes)
-- `01`: Engineering Mode
-- `AA`: Frame data header
-- `03`: Target state value (`Campaign & Stationary target`)
-- `1E 00`: Moving target distance (`30 cm`)
-- `3C`: Moving target energy value (`60`)
-- `00 00`: Static target distance (`0 cm`)
-- `39`: Static target energy value (`57`)
-- `00 00`: Detection distance (`0 cm`)
-- `08 08`: Maximum Motion Distance Door (`8`), Maximum Static Distance Door (`8`)
-- `3C 22 05 03 03 04 06 05`: Motion distance door energy values (`9` gates) *(see discrepancy note below)*
-- `00 00 39 10 13 06 08 04`: Static distance door energy values (`9` gates) *(see discrepancy note below)*
-- `60`: Photosensitive *(light-sensing value; see discrepancy note below)*
-- `01`: `OUT` status *(see discrepancy note below)*
-- `55 00`: Tail verification
-- `F8 F7 F6 F5`: End of frame
+- `F4 F3 F2 F1` (`[0..3]`): Frame Head
+- `23 00` (`[4..5]`): Frame Data Length (`35` intra-frame bytes)
+- `01` (`[6]`): Engineering Mode (`DATA_TYPES`)
+- `AA` (`[7]`): Frame data header (`0xAA`)
+- `03` (`[8]`): Target state value (`Campaign & Stationary target`)
+- `1E 00` (`[9..10]`): Moving target distance (`30 cm`)
+- `3C` (`[11]`): Moving target energy value (`60`)
+- `00 00` (`[12..13]`): Static target distance (`0 cm`)
+- `39` (`[14]`): Static target energy value (`57`)
+- `00 00` (`[15..16]`): Detection distance (`0 cm`)
+- `08 08` (`[17..18]`): Maximum Motion Distance Door (`8`), Maximum Static Distance Door (`8`)
+- `3C 22 05 03 03 04 03 06 05` (`[19..27]`): Motion distance door `0~8` energy values (`9` gates)
+- `00 00 39 10 13 06 06 08 04` (`[28..36]`): Static distance door `0~8` energy values (`9` gates)
+- `03` (`[37]`): Photosensitive (`LIGHT_SENSOR`, `0..255`; PDF p.24 text prints `60`)
+- `05` (`[38]`): `OUT` pin status (`OUT_PIN_SENSOR`; PDF p.24 text prints `01`, and ESPHome checks `frame[38] == 0x01`)
+- `55 00` (`[39..40]`): Tail (`0x55`) + check/calibration (`0x00`)
+- `F8 F7 F6 F5` (`[41..44]`): End of frame
 
-> **Note (source PDF discrepancy):** Page 23's raw hex frame has `23 00` = `35` intra-frame bytes, containing `9` motion energy bytes (`3C 22 05 03 03 04 03 06 05`), `9` static energy bytes (`00 00 39 10 13 06 06 08 04`), and `2` retained additional bytes (`03 05`) before `55 00`. Page 24's breakdown accidentally omits one byte from each 9-byte gate list (printing 8 bytes each: `03` is missing from the motion list and one `06` from the static list) and lists `60 photosensitive` / `01 out status` instead of the `03` and `05` bytes present in the page 23 frame. Notably, the analysis confirms that the `M = 2` retained bytes in engineering mode represent **photosensitive value (`1 byte`)** and **`OUT` pin status (`1 byte`)**.
+> **Note (source PDF discrepancies & differing implementations):**
+> 1. **PDF Page 23 vs. Page 24 mismatch:** Page 23's raw hex frame has `23 00` = `35` intra-frame bytes (`45` total), containing `9` motion bytes (`3C 22 05 03 03 04 03 06 05`), `9` static bytes (`00 00 39 10 13 06 06 08 04`), and `2` retained bytes (`03 05`) before `55 00`. Page 24's bullet breakdown omits one byte from each 9-gate list (printing `3C 22 05 03 03 04 06 05` without `03` at gate `6`, and `00 00 39 10 13 06 08 04` without one `06`) and prints `60 photosensitive` / `01 out status` instead of the raw frame's `03` / `05`.
+> 2. **ESPHome (`ld2410.cpp`):** Confirms the exact 45-byte layout (`ENGINEERING_FRAME_MIN = 45`, `MOVING_SENSOR_START = 19`, `STILL_SENSOR_START = 28`, `LIGHT_SENSOR = 37`, `OUT_PIN_SENSOR = 38`), skips `[17..18]` max-gate bytes, and sets `out_pin_presence_status` from `frame[38] == 0x01` in engineering mode (`false` in normal mode). *(Note: because `ENGINEERING_FRAME_MIN = 45`, ESPHome rejects pre-V1.06 43-byte engineering frames lacking the 2 retained light/`OUT` bytes.)*
+> 3. **`ld2410-configurator` 2-byte offset bug ([`decode.ts`](../../references/ld2410-configurator/src/ld2410/decode.ts)):** `decodeByteArrayToData` indexes engineering gate energies starting at `vals[17 + i]` (motion) and `vals[17 + i + 9]` (`vals[26 + i]`, rest) instead of `19 + i` and `28 + i`, **failing to skip the 2 max-gate bytes at `[17..18]`**. Consequently, `motion[0..1]` read `[17..18]` (`8, 8`), `motion[2..8]` read actual motion gates `0..6`, `rest[0..1]` read actual motion gates `7..8`, `rest[2..8]` read actual still gates `0..6`, actual still gates `7..8` and bytes `[37..38]` are ignored, and target states `0x04`–`0x06` are unmapped (`undefined`).
 
 ---
 
@@ -1102,6 +1133,56 @@ flowchart TD
 ```
 
 > **Transcriber note:** In Figure 2 of the PDF, *"Multiple bars available"* is a literal translation indicating that multiple commands can be sent sequentially while in configuration mode before ending configuration.
+
+---
+
+### Implementation Cross-Check (ESPHome & ld2410-configurator)
+
+This protocol document was cross-checked against two independent implementations:
+
+1. **ESPHome `ld2410` + `ld24xx` components** (`ld24xx/ld24xx.h`, `ld2410/ld2410.h`, `ld2410/ld2410.cpp`, `__init__.py`, `number.py`, `select.py`, `sensor.py`, `switch.py`, `button.py`, `binary_sensor.py`, `text_sensor.py`)
+2. **`ld2410-configurator`** ([`bluetooth.ts`](../../references/ld2410-configurator/src/communication/bluetooth.ts), [`serial.ts`](../../references/ld2410-configurator/src/communication/serial.ts), [`client.ts`](../../references/ld2410-configurator/src/client.ts), [`constants.ts`](../../references/ld2410-configurator/src/ld2410/constants.ts), [`encode.ts`](../../references/ld2410-configurator/src/ld2410/encode.ts), [`decode.ts`](../../references/ld2410-configurator/src/ld2410/decode.ts), [`types.ts`](../../references/ld2410-configurator/src/ld2410/types.ts), [`numbers.ts`](../../references/ld2410-configurator/src/components/parameters/numbers.ts), [`sensitivities.ts`](../../references/ld2410-configurator/src/components/parameters/sensitivities.ts), [`index.html`](../../references/ld2410-configurator/src/index.html))
+
+#### Cleared-Up Specification Items
+
+| Area | Original PDF Issue | Cleared-Up Verified Behavior | Verified By |
+|---|---|---|---|
+| Max gate range ([1.2.2](#122-the-role-of-configuration-parameters), [2.2.3](#223-maximum-distance-gate-and-unoccupied-duration-parameters-configuration-command-0x0060)) | `1`–`8` in 1.2.2 vs. `2~8` in 2.2.3 | Valid max distance gate range is **`2`–`8`** (`0`–`65535` s unoccupied duration) | ESPHome (`number.py`), `ld2410-configurator` (`index.html`) |
+| `0x00A0` ACK frame ([2.2.8](#228-read-firmware-version-command-0x00a0)) | Omitted `A0 01`, printed `00 01` BE firmware type, captioned `V1.02.22062416` | Full `22`-byte frame (`0C 00`): `A0 01` + `00 00` + `01 00` (LE `0x0001`) + `07 01` + `16 15 09 22` = **`V1.07.22091516`** | ESPHome (`ld24xx.h`, `ld2410.cpp`), `ld2410-configurator` (`decode.ts` offsets) |
+| `0x00A2` prose ([2.2.10](#2210-restore-factory-settings-0x00a2)) | Mistranslated as `"non-factory values"` | Restores **factory default** parameters; reboot required | ESPHome (`factory_reset`) |
+| `0x00A4` BT enable ([2.2.12](#2212-bluetooth-settings-0x00a4)) | Prose wrote `0x0100` while example sent `01 00` | **`0x0001`** (`01 00` LE) = ON, **`0x0000`** (`00 00` LE) = OFF | ESPHome (`ld2410.cpp`), `ld2410-configurator` (`encode.ts`) |
+| `0x00A5` MAC query ([2.2.13](#2213-get-mac-address-0x00a5)) | Prose stated `1B fixed (0x00) + 3B MAC` | **`6`-byte big-endian MAC** at offsets `10..15` (`0A 00`, `20` bytes total); returns `08 05 04 03 02 01` when BT is disabled | ESPHome (`ld24xx.h` `NO_MAC`, `ld2410.cpp`), `ld2410-configurator` (`decode.ts`) |
+| `0x00A8` / `0x00A9` BT password ([2.2.14](#2214-obtaining-bluetooth-permissions-0x00a8), [2.2.15](#2215-setting-bluetooth-password-0x00a9)) | Extra trailing `48 69` in tables; `"small end order"` prose | Exact **6 ASCII bytes** in normal order (`48 69 4C 69 6E 6B` for `"HiLink"`), matching `08 00` (`18` bytes total) | `ld2410-configurator` (`0x00A8` `encode.ts`), ESPHome (`0x00A9` `set_bluetooth_password`) |
+| `0x00AA` resolution ([2.2.16](#2216-distance-resolution-setting-0x00aa)) | Text claimed `0x0001 = 0.75m`; ACK table printed `A1 01` | **`0x0000` = `0.75m`** (default), **`0x0001` = `0.2m`**; ACK word is **`AA 01`** | ESPHome (`ld2410.h`, `ld2410.cpp`) |
+| `0x00AD` heading ([2.2.18](#2218-auxiliary-control-function-settings-0x00ad)) | Body heading misprinted `Query distance resolution setting` | Auxiliary control (`4B`: `{light_function, light_threshold, out_pin_level, 0x00}`) | ESPHome (`ld2410.cpp`, `select.py`, `number.py`) |
+| Engineering frame ([2.3.2](#232-target-data-composition)) | Page 24 omitted 1 byte per 9-gate list and printed `60`/`01` vs. raw `03`/`05` | `45`-byte frame (`23 00`): `[17..18]` max gates, `[19..27]` 9 motion energies, `[28..36]` 9 still energies, `[37]` light, `[38]` `OUT` pin (`0x01` = active) | ESPHome (`ld2410.cpp`: `ENGINEERING_FRAME_MIN = 45`) |
+
+#### BLE GATT Profile (Undocumented in Source PDF)
+
+From `ld2410-configurator` ([`bluetooth.ts`](../../references/ld2410-configurator/src/communication/bluetooth.ts), [`client.ts`](../../references/ld2410-configurator/src/client.ts)):
+
+| Attribute | Value | Notes |
+|---|---|---|
+| Advertised name prefix | `HLK-LD2410` | Web Bluetooth discovery filter |
+| Primary GATT service | `0xFFF0` | `0xAE00` also listed in `optionalServices` |
+| RX / Notify characteristic | `0xFFF1` | Subscribed via `startNotifications()` (`characteristicvaluechanged`) |
+| TX / Write characteristic | `0xFFF2` | Written via `writeValue()` (rate-limited at `200 ms`) |
+| BLE auth command (`0x00A8`) | Sent on connect | `client.ts` sends `0x00A8` immediately before `0x00FF` |
+
+#### Differing Interpretations & Implementation Bugs
+
+| Topic | Source PDF | ESPHome (`ld2410` / `ld24xx`) | `ld2410-configurator` |
+|---|---|---|---|
+| **Firmware version decoding (`0x00A0`)** | Caption says `V1.02.22062416` for bytes `07 01 16 15 09 22` | **BCD/hex formatting** (`%u.%02X.%02X%02X%02X%02X`) -> `1.07.22091516`, `2.44.24073110` (`version_[0]` holds hex minor, e.g., `0x44`) | **Decimal arithmetic bug** (`vals[13] + vals[12]*1e-2` & `vals[17]*1e6 + ...`): produces `1.07.34092122` for `07 01 16 15 09 22` and `2.68.36074916` for `V2.44.24073110` |
+| **Engineering gate offsets (`2.3.2`)** | Table lists 2 max-gate bytes + 9 motion + 9 still + `M` retained; p.24 drops 2 bytes and mismatches `03`/`05` | Reads `[19..27]` motion, `[28..36]` still, `[37]` light, `[38]` `OUT` (`== 0x01`); requires `len >= 45` | **2-byte offset bug (`decode.ts`)**: reads `vals[17 + i]` and `vals[26 + i]`, failing to skip `[17..18]` max gates; ignores `[37..38]` and leaves states `0x04`–`0x06` unmapped |
+| **ACK status validation** | Bytes `[8..9]` (`00 00` = success, `01 00` = failure); ACK word `[7]` = `0x01` | Checks `frame[7] == 0x01` and `(frame[8] \|\| frame[9]) == 0` uniformly across all ACKs | **ACK status bug (`decode.ts`)**: `0x0064` & `0x00A3` check `vals[7] === 0x0` (always false on valid `0x01` ACKs -> `"FAILURE"`); `0x00FE`/`0x00A0`/`0x00A5` hardcode `"SUCCESS"` without checking `vals[8..9]`; `0x0060`/`0x0062`/`0x0063`/`0x00A4`/`0x00A8` ACKs return `UNKNOWN` |
+| **MAC formatting & BT-off detection (`0x00A5`)** | Big-endian 6-byte MAC | Detects `NO_MAC = 08 05 04 03 02 01` -> BT off (`"unknown"`); allows multicast bit in byte 0 | Uses unpadded `.toString(16).toUpperCase()` (dropping leading zeros like `0F` -> `F`); does not detect `NO_MAC` |
+| **Command coverage** | Documents all 21 commands (`0x000B`–`0x00FF`) | Implements all except `0x00A8` (BLE-only auth) | Implements `0x00FF`, `0x00FE`, `0x0060`, `0x0061`, `0x0062`, `0x0063`, `0x0064`, `0x00A0`, `0x00A3`, `0x00A4`, `0x00A5`, `0x00A8`; omits `0x00A1`, `0x00A2`, `0x00A9`, `0x00AA`, `0x00AB`, `0x00AD`, `0x00AE`, `0x000B`, `0x001B` |
+| **Gate `0`–`1` still sensitivity** | Table 7 marks gates `0` & `1` static sensitivity `-(not settable)` | Exposes configurable `still_threshold` (`0..100`) for all 9 gates `g0`–`g8` | Disables UI inputs for rest sensitivity on gates `0` and `1` (`sensitivities.ts`) |
+| **Reboot after `0x0060` / `0x00AD`** | Reboot documented only for `0x00A1`, `0x00A2`, `0x00A4`, `0x00AA` | Triggers module restart (`0x00A3`) after `0x0060` and `0x00AD` (as well as `0x00A1`, `0x00A2`, `0x00A4`, `0x00AA`) | Does **not** restart after `0x0060` (`numbers.ts`) |
+| **`0x00A8` BLE login vs. `0x00FF`** | Section 2.4.1 states `0x00FF` must precede other commands | N/A (UART only) | Sends `0x00A8` immediately upon BLE connect **before** `0x00FF` (`client.ts`) |
+| **Background correction (`0x000B`/`0x001B`)** | Lists duration `2B`, `10 s` wait, `0x04`–`0x06` states, `0x00`–`0x02` query status | Enforces **V2.44+** (older firmware silently ignores), `10s..120s` range, polls `0x001B` every `1 s`, treats `0x00` after `0x06` fail frame as done, reads pass/fail only from periodic data, suppresses target sensors while `>= 0x04`, re-queries `0x0061` after finish | Not implemented |
+| **Frame sync & pacing** | Not specified | `LengthFrameReader` (header + length + footer validation); `50 ms` delay after commands except `0x00FF`/`0x00FE`; `1000 ms` settle filter on target/OUT binary sensors | Serial uses `3 ms` `bufferDebounce(3)` framing without length/footer resync; `200 ms` TX rate limit on both serial and BLE |
 
 ---
 

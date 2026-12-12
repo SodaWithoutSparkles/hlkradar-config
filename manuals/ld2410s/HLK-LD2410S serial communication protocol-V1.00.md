@@ -5,6 +5,7 @@
 - **Document Version:** V1.00
 - **Revised Date:** 2024-08-23
 - **Source:** [HLK-LD2410S serial communication protocol-V1.00.pdf](./HLK-LD2410S%20serial%20communication%20protocol-V1.00.pdf)
+- **Cross-Checked Against:** ESPHome `ld2410s` & `ld24xx` (`esphome/components/ld2410s/`, `esphome/components/ld24xx/`)
 
 ---
 
@@ -29,6 +30,7 @@
     - [2.2.11. Read trigger threshold parameter command (`0x0073`)](#2211-read-trigger-threshold-parameter-command-0x0073)
     - [2.2.12. Write the hold threshold command (`0x0076`)](#2212-write-the-hold-threshold-command-0x0076)
     - [2.2.13. Read the hold threshold parameter command (`0x0077`)](#2213-read-the-hold-threshold-parameter-command-0x0077)
+  - [Implementation Cross-Check (ESPHome)](#implementation-cross-check-esphome)
 - [3. Version history](#3-version-history)
 - [Technical support and contact information](#technical-support-and-contact-information)
 
@@ -157,6 +159,11 @@ Table 2-1 describes the three types of data reported by the HLK-LD2410S:
 | Threshold generation progress | 2 bytes | `progress * 100` |
 | Frame end | `F8 F7 F6 F5` | 4 bytes |
 
+> **Implementation note (ESPHome `ld2410s.cpp`):**
+> - Confirms the 5-byte minimal frame (`6E <state:1B> <dist_lo> <dist_hi> 62`) and standard data frame (`F4 F3 F2 F1 ... 01 <state:1B> <dist_lo> <dist_hi> ... F8 F7 F6 F5`, `RX_BUFFER_SIZE = 96`).
+> - Notes a firmware behavior quirk: *"The module keeps reporting the last distance after the target left"* — ESPHome reports `0` when `state <= 1` (`0` or `1` = no target, `2` or `3` = target; `state > 3` is dropped as line noise).
+> - Standard frames whose data type is not `0x01` (such as `0x03` automatic threshold progress frames) are ignored by ESPHome.
+
 ---
 
 ### 2.2. Send commands and ACK
@@ -199,7 +206,7 @@ Full frame: `FD FC FB FA 08 00 7A 00 00 00 01 00 00 00 04 03 02 01`
 
 Full frame: `FD FC FB FA 04 00 7A 01 00 00 04 03 02 01`
 
-> **Note (source PDF discrepancy):** The manual text specifies `00 00 00 01 00 00` (byte index 3 = `01`) for Standard data output mode, whereas the Send data table right below it puts `00 00 01 00 00 00` (byte index 2 = `01`, consistent with a 2-byte parameter word `00 00` followed by a 4-byte little-endian integer `01 00 00 00` = `1`). Verify on hardware if implementing this command.
+> **Note (source PDF discrepancy & ESPHome):** The manual text specifies `00 00 00 01 00 00` (byte index 3 = `01`) for Standard data output mode, whereas the Send data table right below it puts `00 00 01 00 00 00` (byte index 2 = `01`, consistent with a 2-byte parameter word `00 00` followed by a 4-byte little-endian integer `01 00 00 00` = `1`). ESPHome (`ld2410s.cpp`) confirms sending six zero bytes (`00 00 00 00 00 00`) selects **Minimal** output mode (`OUTPUT_MODE_MINIMAL_SIZE = 6`), and never sends the Standard output mode command (`00 00 01 00 00 00`). Verify Standard mode bytes on hardware if needed.
 
 ---
 
@@ -209,7 +216,9 @@ This command reads the sensor firmware version.
 
 - **Command word:** `0x0000`
 - **Command value:** None
-- **Returned value:** 2 bytes major version number + 2 bytes minor version number + 2 bytes patch version number
+- **Returned value (differing interpretations — see below):**
+  - **Source PDF:** `2 bytes major version number + 2 bytes minor version number + 2 bytes patch version number` (8 intra-frame bytes total)
+  - **ESPHome (`ld2410s.cpp`):** `2-byte ACK status (0x0000)` + `4-byte device type` + `2-byte major` + `2-byte minor` + `2-byte patch` (`14` intra-frame bytes total, `0E 00`)
 
 **Send data:**
 
@@ -219,14 +228,22 @@ This command reads the sensor firmware version.
 
 Full frame: `FD FC FB FA 02 00 00 00 04 03 02 01`
 
-**ACK (Success):**
+**ACK (Success — Cleared-up layout per ESPHome `ld2410s.cpp`):**
+
+| Frame head | Intra-frame data length | Command word | ACK status | Device type | Major version | Minor version | Patch version | Frame end |
+|---|---|---|---|---|---|---|---|---|
+| `FD FC FB FA` | `0E 00` | `00 01` | `00 00` | `4 bytes` | `2 bytes LE` | `2 bytes LE` | `2 bytes LE` | `04 03 02 01` |
+
+**ACK (Success — Verbatim from source PDF table):**
 
 | Frame head | Intra-frame data length | Command word | Major version | Minor version | Patch version | Frame end |
 |---|---|---|---|---|---|---|
 | `FD FC FB FA` | `08 00` | `00 01` | `0x100` *(2 bytes)* | `0x 00` *(2 bytes)* | `0x 00` *(2 bytes)* | `04 03 02 01` |
 
 > **Footnote 1 (from manual):** *"In this table, `x` represents the version number."*  
-> **Note:** As shown by `Intra-frame data length` = `08 00` (8 bytes = 2B command word + 2B major + 2B minor + 2B patch), each version component occupies 2 bytes on the wire despite the `0x100` / `0x 00` notation in the PDF table.
+> **Where interpretations differ (Source PDF vs. ESPHome):**
+> - The source PDF prints an `08 00` (8-byte) ACK frame omitting both the 2-byte `ACK status` (`00 00`) and any device-type prefix, and uses ambiguous `0x100` / `0x 00` cell notation.
+> - ESPHome's `handle_command_ack_()` + `handle_version_()` (`ld2410s.cpp`) require **every** ACK to start with `2B command_word` + `2B ack_status`, followed by `VERSION_SIZE = 10` bytes: `VERSION_TYPE_SIZE` (**4 bytes** device type) + three **2-byte little-endian** `uint16` version fields (`major`, `minor`, `patch`), formatted as `"%u.%u.%u"`. That gives `2 + 2 + 4 + 6 = 14` intra-frame bytes (`0E 00`).
 
 ---
 
@@ -254,7 +271,7 @@ Full frame: `FD FC FB FA 04 00 FF 00 01 00 04 03 02 01`
 
 Full frame: `FD FC FB FA 08 00 FF 01 00 00 03 00 80 00 04 03 02 01`
 
-> **Note:** While the text mentions only `Return value: 2-byte protocol version (0x0001)`, the ACK example table contains 6 payload bytes after `FF 01`: `Enable` (`00 00`), `Protocol version number` (`03 00`, i.e. `0x0003` LE), and `buffer size` (`80 00`, i.e. `0x0080` LE = 128).
+> **Note (PDF discrepancy & ESPHome):** While the text mentions only `Return value: 2-byte protocol version (0x0001)`, the ACK example table contains 6 payload bytes after `FF 01`: `Enable` (`00 00`), `Protocol version number` (`03 00`, i.e. `0x0003` LE), and `buffer size` (`80 00`, i.e. `0x0080` LE = 128). ESPHome (`ld2410s.cpp`) inspects only the first 4 intra-frame bytes (`FF 01` + `00 00` ACK status) and ignores any trailing protocol-version/buffer-size fields.
 
 ---
 
@@ -355,7 +372,12 @@ This command is used to set the general parameters of a sensor.
 | Frequency of distance reporting | `0C` | `0.5~8 (0.5 step)` | `Hz` |
 | Response speed | `0B` | `5(Normal)/10(Fast)` | `-` |
 
-> **Transcriber note (wire encoding):** Each parameter word is sent as a 2-byte little-endian value (`05 00`, `0A 00`, `06 00`, `02 00`, `0C 00`, `0B 00`), and each parameter value is a 4-byte little-endian integer. As shown in the examples in Sections 2.2.7 and 2.2.8, frequencies in `0.5 Hz` steps are encoded on the wire as `Hz * 10` (e.g., `0.5 Hz` is transmitted as `05 00 00 00` = `5`). Note also minor naming variations across the PDF examples: *"Unmanned delay time"* / *"No one delay time (seconds)"* / *"Unattended delay time (s)"*, *"Frequency of distance(s) reporting"*, and *"Response speed"* / *"Respond speed"*.
+> **Transcriber & ESPHome notes (wire encoding & differing bounds):**
+> - **Wire encoding (confirmed by ESPHome `ld2410s.cpp` & `number.py`):** Each parameter key is sent as a 2-byte little-endian value (`05 00`, `0A 00`, `06 00`, `02 00`, `0C 00`, `0B 00`), and each parameter value is a 4-byte little-endian `uint32`.
+> - **Physical gate width (added by ESPHome):** `ld2410s/number.py` (`GATE_WIDTH_M = 0.7`) and `ld2410s.cpp` (`PARAMETER_SCALES`) specify that each distance gate (`0`–`16`) equals **`0.7 m`** (`0–11.2 m`), a scaling factor omitted from the PDF.
+> - **Frequency scaling (confirmed by ESPHome):** `0.5 Hz` steps (`0x0002`, `0x000C`) are encoded in tenths of a hertz (`FREQUENCY_SCALE = 0.1`, i.e. `Hz * 10`, so `0.5 Hz` = `5` = `05 00 00 00`).
+> - **Where interpretations differ (`0x0006` Unmanned delay time):** Table 2-2 specifies `10~120 s`, whereas ESPHome (`number.py`) exposes `min_value=1, max_value=120, step=1` (allowing `1–120 s`).
+> - **ESPHome implementation constraints:** ESPHome always reads/writes all 6 keys together in key order `{0x0005, 0x000A, 0x0006, 0x0002, 0x000C, 0x000B}`, and rejects any parameter response whose upper 3 bytes (`v[1] | v[2] | v[3]`) are non-zero (`parameters_` stores `uint8_t`). Note also minor naming variations across the PDF examples: *"Unmanned delay time"* / *"No one delay time (seconds)"* / *"Unattended delay time (s)"*, *"Frequency of distance(s) reporting"*, and *"Response speed"* / *"Respond speed"*.
 
 **Send data example:**
 - Detect farthest distance gate = `12` (`0x0C`)
@@ -653,6 +675,23 @@ Full frame:
 ```text
 FD FC FB FA 44 00 77 01 00 00 0F 00 00 00 0F 00 00 00 0F 00 00 00 0F 00 00 00 0F 00 00 00 0F 00 00 00 0F 00 00 00 0F 00 00 00 09 00 00 00 09 00 00 00 09 00 00 00 09 00 00 00 09 00 00 00 09 00 00 00 09 00 00 00 09 00 00 00 04 03 02 01
 ```
+
+---
+
+### Implementation Cross-Check (ESPHome)
+
+Cross-checking against ESPHome's `ld2410s` + `ld24xx` component (`ld2410s.h`, `ld2410s.cpp`, `__init__.py`, `number.py`, `select.py`):
+
+| Topic | Source PDF (V1.00) | ESPHome (`ld2410s`) | Resolution / Note |
+|---|---|---|---|
+| **UART settings** | `115200` baud, 1 stop bit, no parity | `baud_rate=115200`, `parity="NONE"`, `stop_bits=1` | Confirmed (`__init__.py`). |
+| **`0x0000` Firmware version ACK** | `08 00` (8B): `00 01` + `0x100` / `0x 00` / `0x 00` (no ACK status, no type field) | `0E 00` (14B): `00 01` + `00 00` ACK + 4B device type + 3×2B LE `major.minor.patch` | **Interpretations differ** — real firmware in ESPHome expects the 2B ACK + 4B type prefix (`VERSION_TYPE_SIZE = 4`). |
+| **`0x007A` Output mode** | Standard mode: `00 00 00 01 00 00` (prose) vs. `00 00 01 00 00 00` (table); Minimal: `00 00 00 00 00 00` | Always sends 6 zero bytes (`00 00 00 00 00 00`) for Minimal mode | Minimal mode confirmed; Standard mode not used by ESPHome. |
+| **Distance gate scaling** | Gates `1~16` / `0~16` with unit `-` | `0.7 m` per gate (`0–11.2 m`) | **Cleared up** by `GATE_WIDTH_M = 0.7` (`number.py` / `ld2410s.cpp`). |
+| **Frequency scaling** | `0.5~8 (0.5 step) Hz` in table; `5` in example | `0.1 Hz` (`dHz`) per unit (`Hz * 10`) | **Cleared up** by `FREQUENCY_SCALE = 0.1`. |
+| **`0x0006` Delay range** | `10~120 s` (Table 2-2) | `1~120 s` (`number.py`) | **Interpretations differ** — ESPHome permits `1–9 s` as well. |
+| **Unoccupied distance** | Only says 2 bytes (`cm`) | *"module keeps reporting the last distance after the target left"* | ESPHome forces published distance to `0` when `state <= 1`. |
+| **Timing & unimplemented cmds** | Not specified | `300 ms` ACK timeout (max 2 retries), `300 ms` command gap, `5 s` link silence timeout | ESPHome does not implement `0x0010`/`0x0011` (SN), `0x0009` (auto-threshold), `0x0072`/`0x0073` (trigger), or `0x0076`/`0x0077` (hold). |
 
 ---
 
